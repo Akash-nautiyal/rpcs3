@@ -1951,6 +1951,14 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
 		}
 
 		workload.clear();
+
+#if defined(ARCH_ARM64)
+		// The dispatcher is published below and immediately executed by other SPU threads, possibly on other cores.
+		// Clean the data cache and invalidate the instruction cache for the written range (DC CVAU/IC IVAU, broadcast
+		// to all cores), otherwise a core can fetch stale bytes (e.g. zeros -> UDF) and fault with SIGILL on valid code.
+		__builtin___clear_cache(reinterpret_cast<char*>(wxptr), reinterpret_cast<char*>(raw));
+#endif
+
 		result = reinterpret_cast<spu_function_t>(reinterpret_cast<u64>(wxptr));
 
 		std::string fname;
@@ -2097,9 +2105,13 @@ spu_function_t spu_runtime::make_branch_patchpoint(u16 data) const
 	pthread_jit_write_protect_np(true);
 #endif
 
+	// Make the new code visible to instruction fetch on every core before it can be executed.
+	// ISB/DSB alone do not clean the data cache or invalidate the instruction cache (DC CVAU/IC IVAU).
+	__builtin___clear_cache(reinterpret_cast<char*>(patch_fn), reinterpret_cast<char*>(raw));
+
 	// Flush all cache lines after potentially writing executable code
-	asm("ISB");
 	asm("DSB ISH");
+	asm("ISB");
 
 	return reinterpret_cast<spu_function_t>(patch_fn);
 #else
