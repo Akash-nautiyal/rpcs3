@@ -635,7 +635,10 @@ VKGSRender::VKGSRender(rsx::context* ctx, rsx::display_output* output) noexcept 
 
 	m_config.supports_multidraw = true;
 	m_config.supports_hw_instanced_rendering = true;
-	m_config.supports_programmable_blending = true;
+	// Local workaround: PES 2014 (BLES01930) crashes in bind_texture_env (VKDraw.cpp:806)
+	// because the shader's MRT count does not match the bound draw buffers.
+	// Fall back to fixed-function blending, like the OpenGL backend.
+	m_config.supports_programmable_blending = false;
 
 	m_config.supports_extended_depth_range = m_device->get_unrestricted_depth_range_support();
 	m_config.supports_last_provoking_vertex = m_device->get_provoking_vertex_last_support();
