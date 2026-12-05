@@ -528,6 +528,36 @@ namespace rsx
 			m_ctx->graphics_state.set(rsx::pipeline_config_dirty);
 		}
 
+		// Programmable blending reads back from every color target the shader exports to (the MRT count of the
+		// surface target register). Targets can be dropped above, e.g all of them when color writes are masked off
+		// for a depth/stencil-only pass while the depth buffer stays bound. The backend then has fewer attachments
+		// than the shader expects, so programmable blending must be disabled for this configuration.
+		u32 bound_color_targets = 0;
+		for (const auto& index : rsx::utility::get_rtt_indexes(layout.target))
+		{
+			if (layout.color_addresses[index])
+			{
+				bound_color_targets++;
+			}
+		}
+
+		const bool incomplete_color = bound_color_targets == 0 ||
+			bound_color_targets != rsx::utility::get_mrt_buffers_count(layout.target);
+
+		if (incomplete_color != m_ctx->graphics_state.test(rsx::rtt_config_incomplete_color))
+		{
+			if (incomplete_color)
+			{
+				m_ctx->graphics_state.set(rsx::rtt_config_incomplete_color);
+			}
+			else
+			{
+				m_ctx->graphics_state.clear(rsx::rtt_config_incomplete_color);
+			}
+
+			m_ctx->graphics_state.set(rsx::pipeline_config_dirty);
+		}
+
 		// At least one attachment exists
 		m_ctx->graphics_state.set(rsx::rtt_config_valid);
 
@@ -918,9 +948,10 @@ namespace rsx
 	{
 		u32 expected_ctrl = 0;
 
-		// Programmable blending. Requires color attachments to read from.
+		// Programmable blending. Requires every exported color target to be bound so it can be read from.
 		if (RSX(m_ctx)->get_backend_config().supports_programmable_blending &&
-			!m_ctx->graphics_state.test(rsx::rtt_config_no_attachments))
+			!m_ctx->graphics_state.test(rsx::rtt_config_no_attachments) &&
+			!m_ctx->graphics_state.test(rsx::rtt_config_incomplete_color))
 		{
 			expected_ctrl = m_ctx->program.fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING;
 
