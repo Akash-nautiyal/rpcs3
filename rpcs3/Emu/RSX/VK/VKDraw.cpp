@@ -1331,6 +1331,40 @@ bool VKGSRender::end_draw()
 		}
 	}
 
+	// Other surfaces may hold a deferred inheritance (old_contents) that reads from a target this draw is about to
+	// overwrite. Those copies are applied lazily, so resolving them after this draw would pull post-draw data into the
+	// dependent surface and stamp it as newer than it is. Resolve them first so they capture pre-draw memory.
+	// Based on the analysis and tested change in RPCS3 issue #19613 (Far Cry 3 green blocks / culled lights).
+	{
+		auto& bound_targets = res()->surface_cache.m_bound_render_targets;
+		for (usz index = 0; index < bound_targets.size(); ++index)
+		{
+			auto target = std::get<1>(bound_targets[index]);
+			if (!target || !m_ctx->fb.layout.color_write_enabled[index])
+			{
+				continue;
+			}
+
+			const auto range = target->get_memory_range();
+			res()->surface_cache.for_each_render_target(range.start, range.end + 1, [&](u32, vk::render_target* other)
+			{
+				if (!other || other == target || other->old_contents.empty())
+				{
+					return;
+				}
+
+				for (const auto& section : other->old_contents)
+				{
+					if (section.source == target)
+					{
+						other->read_barrier(*m_current_command_buffer);
+						break;
+					}
+				}
+			});
+		}
+	}
+
 	for (auto &rtt : res()->surface_cache.m_bound_render_targets)
 	{
 		if (auto surface = std::get<1>(rtt))

@@ -1504,6 +1504,17 @@ namespace rsx
 			}
 		}
 
+		// Visit every color render target whose storage key lies in [start, end)
+		template <typename F>
+		void for_each_render_target(u32 start, u32 end, F&& func)
+		{
+			const auto range = utils::address_range32::start_end(start, end - 1);
+			for (auto it = m_render_targets_storage.begin_range(range); it != m_render_targets_storage.end(); ++it)
+			{
+				func(it->first, Traits::get(it->second));
+			}
+		}
+
 		void on_write(const std::array<bool, 4>& color_mrt_writes_enabled, const bool depth_stencil_writes_enabled)
 		{
 			if (write_tag >= cache_tag && !m_invalidate_on_write)
