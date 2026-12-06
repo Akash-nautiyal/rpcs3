@@ -1548,6 +1548,40 @@ namespace rsx
 	extern std::function<bool(u32 addr, bool is_writing)> g_access_violation_handler;
 }
 
+// Fork diagnostic: report when one thread keeps re-faulting on the same address, and which path of
+// handle_access_violation asked for the retry (investigating an endless fault loop on 16K-page hosts).
+static void diag_fault_retry(u32 addr, bool is_writing, int path)
+{
+	thread_local u32 last_addr = 0;
+	thread_local u64 count = 0;
+
+	if (addr != last_addr)
+	{
+		last_addr = addr;
+		count = 0;
+	}
+
+	if (++count != 1000 && count != 100000 && count % 10000000 != 0)
+	{
+		return;
+	}
+
+	const u32 host_page = static_cast<u32>(utils::get_page_size());
+	const u32 host_base = addr & ~(host_page - 1);
+
+	// Guest permission map of every 4K page inside the faulting host page: W writable, R read-only, - unmapped
+	std::string guest_map;
+	for (u32 sub = host_base; sub < host_base + host_page; sub += 0x1000)
+	{
+		guest_map += vm::check_addr(sub, vm::page_writable) ? 'W' : vm::check_addr(sub, vm::page_readable) ? 'R' : '-';
+	}
+
+	sig_log.error("FAULT-LOOP: addr=0x%x %s path=%d repeats=%d guest_r=%d guest_w=%d host_page=0x%x host_base=0x%x guest_map=%s",
+		addr, is_writing ? "write" : "read", path, static_cast<s64>(count),
+		static_cast<int>(vm::check_addr(addr, vm::page_readable)), static_cast<int>(vm::check_addr(addr, vm::page_writable)),
+		host_page, host_base, guest_map);
+}
+
 bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t* context) noexcept
 {
 	g_tls_fault_all++;
@@ -1621,6 +1655,7 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		if (handled)
 		{
 			g_tls_fault_rsx++;
+			diag_fault_retry(addr, is_writing, 1);
 			return true;
 		}
 	}
@@ -1978,6 +2013,7 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 
 	if (vm::check_addr(addr, required_page_perms))
 	{
+		diag_fault_retry(addr, is_writing, 2);
 		return true;
 	}
 
@@ -2032,6 +2068,7 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 			}
 
 			g_tls_access_violation_recovered = addr;
+			diag_fault_retry(addr, is_writing, 4);
 			return true;
 		}
 
@@ -2050,6 +2087,7 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 			}
 
 			g_tls_access_violation_recovered = addr;
+			diag_fault_retry(addr, is_writing, 4);
 			return true;
 		}
 
@@ -2109,6 +2147,7 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 				if (vm::check_addr(addr, is_writing ? vm::page_writable : vm::page_readable))
 				{
 					// Memory was allocated inbetween, retry
+					diag_fault_retry(addr, is_writing, 6);
 					return true;
 				}
 				else if (vm::check_addr(addr))
