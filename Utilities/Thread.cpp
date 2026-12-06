@@ -1595,6 +1595,24 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 
 		bool handled = rsx::g_access_violation_handler(addr, is_writing);
 
+		// Hosts with pages larger than 4K (16K on Apple Silicon): a host page can be protected because of an RSX-tracked
+		// range in a *neighbouring* 4K guest page that shares it. The faulting address itself is then unknown to every
+		// handler while the guest page map still reports it as accessible, so the fault would be retried forever (seen as
+		// rsx::thread spinning in nv3089::image_in in The Last of Us). Offer the fault for the other 4K pages of the same
+		// host page so the owner of the protection releases it, as it would have on a 4K-page host.
+		if (!handled && utils::get_page_size() > 0x1000)
+		{
+			const u32 host_page = static_cast<u32>(utils::get_page_size());
+			const u32 base = addr & ~(host_page - 1);
+			for (u32 sub = base; sub < base + host_page; sub += 0x1000)
+			{
+				if ((sub >> 12) != (addr >> 12) && sub < RAW_SPU_BASE_ADDR && vm::check_addr(sub))
+				{
+					handled |= rsx::g_access_violation_handler(sub, is_writing);
+				}
+			}
+		}
+
 		if (state_changed && (cpu->state += cpu_flag::temp, cpu->test_stopped()))
 		{
 			//
