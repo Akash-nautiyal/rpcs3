@@ -205,6 +205,11 @@ private:
 	VkRenderPass m_cached_renderpass = VK_NULL_HANDLE;
 	std::vector<vk::image*> m_fbo_images;
 
+	// Stand-in attachments for write-masked MRT slots that alias an earlier slot's surface. Binding one image as two
+	// attachments lets the masked one store its stale contents over the written one on tile-based GPUs (RPCS3 #19615).
+	std::unordered_map<u64, std::unique_ptr<vk::viewable_image>> m_mrt_alias_dummies;
+	vk::image* get_mrt_alias_dummy(vk::image* surface);
+
 	std::unique_ptr<vk::image> m_overlay_recording_img;
 
 #ifdef HAVE_OPENXR
