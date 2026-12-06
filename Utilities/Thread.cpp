@@ -2018,13 +2018,19 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 		// Hosts with pages larger than 4K: a host-level protection applied to a page range rounded out to the host page
 		// (e.g. the texture cache pre-locking a blit destination with utils::memory_protect) can cover 4K guest pages that no
 		// RSX structure tracks. Nobody claims those faults and the guest map says the access is allowed, so the access would
-		// be retried forever (The Last of Us: rsx::thread stuck in nv3089::image_in). After many identical retries the host
-		// protection is stale by definition: drop it so execution continues.
-		if (diag_fault_retry(addr, is_writing, 2) >= 1000 && !is_exec && utils::get_page_size() > 0x1000)
+		// be retried forever (The Last of Us: rsx::thread stuck in nv3089::image_in). After a few identical retries the host
+		// protection is stale: drop it so execution continues. The threshold must stay low: the texture cache re-applies the
+		// lock on every such blit, and spinning 1000 times per page stalled RSX long enough for the game to time out.
+		if (diag_fault_retry(addr, is_writing, 2) >= 8 && !is_exec && utils::get_page_size() > 0x1000)
 		{
 			const u32 host_page = static_cast<u32>(utils::get_page_size());
 			const u32 host_base = addr & ~(host_page - 1);
-			sig_log.warning("Releasing stale host page protection at 0x%x (0x%x bytes) after repeated faults at 0x%x", host_base, host_page, addr);
+			static atomic_t<u64> s_releases = 0;
+			if (const u64 n = ++s_releases; n <= 20 || n % 1000 == 0)
+			{
+				sig_log.warning("Releasing stale host page protection at 0x%x (0x%x bytes) after repeated faults at 0x%x (release #%u)", host_base, host_page, addr, n);
+			}
+
 			utils::memory_protect(vm::base(host_base), host_page, utils::protection::rw);
 		}
 
