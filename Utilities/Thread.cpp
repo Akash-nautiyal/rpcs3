@@ -1550,7 +1550,7 @@ namespace rsx
 
 // Fork diagnostic: report when one thread keeps re-faulting on the same address, and which path of
 // handle_access_violation asked for the retry (investigating an endless fault loop on 16K-page hosts).
-static void diag_fault_retry(u32 addr, bool is_writing, int path)
+static u64 diag_fault_retry(u32 addr, bool is_writing, int path)
 {
 	thread_local u32 last_addr = 0;
 	thread_local u64 count = 0;
@@ -1563,7 +1563,7 @@ static void diag_fault_retry(u32 addr, bool is_writing, int path)
 
 	if (++count != 1000 && count != 100000 && count % 10000000 != 0)
 	{
-		return;
+		return count;
 	}
 
 	const u32 host_page = static_cast<u32>(utils::get_page_size());
@@ -1580,6 +1580,8 @@ static void diag_fault_retry(u32 addr, bool is_writing, int path)
 		addr, is_writing ? "write" : "read", path, static_cast<s64>(count),
 		static_cast<int>(vm::check_addr(addr, vm::page_readable)), static_cast<int>(vm::check_addr(addr, vm::page_writable)),
 		host_page, host_base, guest_map);
+
+	return count;
 }
 
 bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t* context) noexcept
@@ -2013,7 +2015,19 @@ bool handle_access_violation(u32 addr, bool is_writing, bool is_exec, ucontext_t
 
 	if (vm::check_addr(addr, required_page_perms))
 	{
-		diag_fault_retry(addr, is_writing, 2);
+		// Hosts with pages larger than 4K: a host-level protection applied to a page range rounded out to the host page
+		// (e.g. the texture cache pre-locking a blit destination with utils::memory_protect) can cover 4K guest pages that no
+		// RSX structure tracks. Nobody claims those faults and the guest map says the access is allowed, so the access would
+		// be retried forever (The Last of Us: rsx::thread stuck in nv3089::image_in). After many identical retries the host
+		// protection is stale by definition: drop it so execution continues.
+		if (diag_fault_retry(addr, is_writing, 2) >= 1000 && !is_exec && utils::get_page_size() > 0x1000)
+		{
+			const u32 host_page = static_cast<u32>(utils::get_page_size());
+			const u32 host_base = addr & ~(host_page - 1);
+			sig_log.warning("Releasing stale host page protection at 0x%x (0x%x bytes) after repeated faults at 0x%x", host_base, host_page, addr);
+			utils::memory_protect(vm::base(host_base), host_page, utils::protection::rw);
+		}
+
 		return true;
 	}
 
