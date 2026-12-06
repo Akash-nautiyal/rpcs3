@@ -33,6 +33,10 @@
 
 #include <string>
 #include <thread>
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <vector>
 
 #include "png.h"
 
@@ -53,6 +57,7 @@
 LOG_CHANNEL(screenshot_log, "SCREENSHOT");
 LOG_CHANNEL(mark_log, "MARK");
 LOG_CHANNEL(gui_log, "GUI");
+LOG_CHANNEL(autotest_log, "AUTOTEST");
 
 extern atomic_t<bool> g_user_asked_for_fullscreen;
 extern atomic_t<bool> g_user_asked_for_recording;
@@ -819,9 +824,90 @@ f64 gs_frame::client_display_rate()
 	return rate;
 }
 
+// Fork addition: opt-in instrumentation for automated testing. Enabled with the environment variable RPCS3_AUTOTEST=1.
+// Every 5 seconds of presented frames it logs frame pacing ("AUTOTEST: t=... fps=... max_ms=... slow_frames=...").
+// RPCS3_AUTOTEST_SHOTS="20,60" requests a screenshot at those seconds after the first presented frame.
+static void autotest_on_flip()
+{
+	using clock = std::chrono::steady_clock;
+
+	static const bool enabled = []
+	{
+		const char* v = std::getenv("RPCS3_AUTOTEST");
+		return v && *v && *v != '0';
+	}();
+
+	if (!enabled)
+	{
+		return;
+	}
+
+	static const std::vector<double> shots = []
+	{
+		std::vector<double> out;
+		if (const char* v = std::getenv("RPCS3_AUTOTEST_SHOTS"))
+		{
+			const std::string str = v;
+			usz pos = 0;
+			while (pos < str.size())
+			{
+				const usz end = str.find(',', pos);
+				out.push_back(std::atof(str.substr(pos, end == std::string::npos ? std::string::npos : end - pos).c_str()));
+				if (end == std::string::npos) break;
+				pos = end + 1;
+			}
+		}
+		std::sort(out.begin(), out.end());
+		return out;
+	}();
+
+	static clock::time_point start{}, window_start{}, last_flip{};
+	static u32 frames = 0, slow_frames = 0;
+	static double max_ms = 0., sum_ms = 0.;
+	static usz next_shot = 0;
+
+	const auto now = clock::now();
+
+	if (start == clock::time_point{})
+	{
+		start = window_start = last_flip = now;
+		autotest_log.notice("start (screenshots requested: %d)", static_cast<int>(shots.size()));
+		return;
+	}
+
+	const double ms = std::chrono::duration<double, std::milli>(now - last_flip).count();
+	last_flip = now;
+	frames++;
+	sum_ms += ms;
+	max_ms = std::max(max_ms, ms);
+	if (ms > 50.) slow_frames++;
+
+	const double t = std::chrono::duration<double>(now - start).count();
+	const double window = std::chrono::duration<double>(now - window_start).count();
+
+	if (window >= 5.0)
+	{
+		autotest_log.notice("t=%.1f fps=%.2f avg_ms=%.2f max_ms=%.1f slow_frames=%u", t, frames / window, sum_ms / frames, max_ms, slow_frames);
+		window_start = now;
+		frames = 0;
+		slow_frames = 0;
+		max_ms = 0.;
+		sum_ms = 0.;
+	}
+
+	if (next_shot < shots.size() && t >= shots[next_shot])
+	{
+		autotest_log.notice("screenshot at t=%.1f (requested %.1f)", t, shots[next_shot]);
+		g_user_asked_for_screenshot = true;
+		next_shot++;
+	}
+}
+
 void gs_frame::flip(draw_context_t /*context*/, bool /*skip_frame*/)
 {
 	static Timer fps_t;
+
+	autotest_on_flip();
 
 	if (!m_flip_showed_frame)
 	{
